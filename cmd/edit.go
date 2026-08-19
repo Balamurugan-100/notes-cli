@@ -27,7 +27,7 @@ var editCmd = &cobra.Command{
 		var filePath string
 
 		if len(args) == 0 {
-			filePath, err = tui.RunPicker(store, editor)
+			filePath, err = tui.RunPicker(store)
 			if err != nil {
 				return err
 			}

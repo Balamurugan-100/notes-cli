@@ -14,25 +14,21 @@ type newNoteView int
 
 const (
 	newPickWorkspace newNoteView = iota
-	newPickTemplate
 	newEnterTitle
 )
 
 type newNoteModel struct {
-	store       *core.Store
-	textInput   textinput.Model
-	view        newNoteView
-	workspaces  []string
-	templates   []string
-	filteredWS  []string
-	filteredTmpl []string
-	cursor      int
-	title       string
-	workspace   string
-	tmpl        string
-	done        bool
-	quit        bool
-	err         error
+	store      *core.Store
+	textInput  textinput.Model
+	view       newNoteView
+	workspaces []string
+	filteredWS []string
+	cursor     int
+	title      string
+	workspace  string
+	done       bool
+	quit       bool
+	err        error
 }
 
 func NewNoteModel(store *core.Store) newNoteModel {
@@ -43,7 +39,6 @@ func NewNoteModel(store *core.Store) newNoteModel {
 	return newNoteModel{
 		store:     store,
 		textInput: ti,
-		templates: []string{"task", "learning", "meeting", "quick", "project", "bug", "(none)"},
 	}
 }
 
@@ -64,7 +59,6 @@ type newNoteErrMsg struct{ err error }
 type newNoteDoneMsg struct {
 	title     string
 	workspace string
-	template  string
 }
 
 func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -82,17 +76,31 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case newNoteDoneMsg:
 		m.title = msg.title
 		m.workspace = msg.workspace
-		m.tmpl = msg.template
 		m.done = true
 		return m, tea.Quit
 
 	case tea.KeyMsg:
-		// handle filter mode
+		// handle filter/title mode input
 		if m.textInput.Focused() {
+			// title mode: Enter submits the note
+			if m.view == newEnterTitle && msg.String() == "enter" {
+				title := strings.TrimSpace(m.textInput.Value())
+				if title == "" {
+					return m, nil
+				}
+				m.textInput.Blur()
+				return m, func() tea.Msg {
+					return newNoteDoneMsg{title: title, workspace: m.workspace}
+				}
+			}
+
 			switch msg.Type {
 			case tea.KeyEsc:
 				m.textInput.Blur()
 				m.textInput.Reset()
+				if m.view == newEnterTitle {
+					m.view = newPickWorkspace
+				}
 				m.applyFilter()
 				return m, nil
 			case tea.KeyEnter:
@@ -108,16 +116,11 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch {
 		case key.Matches(msg, pickerKeys.Esc):
-			if m.view == newPickTemplate {
+			if m.view == newEnterTitle {
 				m.view = newPickWorkspace
 				m.filteredWS = m.workspaces
 				m.cursor = 0
-				return m, nil
-			}
-			if m.view == newEnterTitle {
-				m.view = newPickTemplate
-				m.filteredTmpl = m.templates
-				m.cursor = 0
+				m.textInput.Reset()
 				return m, nil
 			}
 			m.quit = true
@@ -134,52 +137,21 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case key.Matches(msg, pickerKeys.Down):
-			list := m.currentList()
-			if m.cursor < len(list)-1 {
+			if m.cursor < len(m.filteredWS)-1 {
 				m.cursor++
 			}
 
 		case key.Matches(msg, pickerKeys.Enter):
-			list := m.currentList()
-			if len(list) == 0 {
-				return m, nil
-			}
-			selected := list[m.cursor]
-
-			switch m.view {
-			case newPickWorkspace:
-				m.workspace = selected
-				m.view = newPickTemplate
-				m.filteredTmpl = m.templates
-				m.cursor = 0
-				m.textInput.Reset()
-				return m, nil
-
-			case newPickTemplate:
-				m.tmpl = selected
+			if m.view == newPickWorkspace {
+				if len(m.filteredWS) == 0 {
+					return m, nil
+				}
+				m.workspace = m.filteredWS[m.cursor]
 				m.view = newEnterTitle
 				m.textInput.Reset()
 				m.textInput.Placeholder = "note title..."
 				m.textInput.Focus()
 				return m, textinput.Blink
-
-			case newEnterTitle:
-				// handled by Enter key below
-			}
-		}
-
-		// title input mode - handle enter for final submission
-		if m.view == newEnterTitle && !m.textInput.Focused() && msg.String() == "enter" {
-			title := m.textInput.Value()
-			if title == "" {
-				title = "Untitled"
-			}
-			tmpl := m.tmpl
-			if tmpl == "(none)" {
-				tmpl = ""
-			}
-			return m, func() tea.Msg {
-				return newNoteDoneMsg{title: title, workspace: m.workspace, template: tmpl}
 			}
 		}
 	}
@@ -188,46 +160,22 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *newNoteModel) applyFilter() {
+	if m.view != newPickWorkspace {
+		return
+	}
 	query := strings.ToLower(m.textInput.Value())
-
-	if m.view == newPickWorkspace {
-		if query == "" {
-			m.filteredWS = m.workspaces
-		} else {
-			var matched []string
-			for _, ws := range m.workspaces {
-				if fuzzyMatch(query, strings.ToLower(ws)) {
-					matched = append(matched, ws)
-				}
+	if query == "" {
+		m.filteredWS = m.workspaces
+	} else {
+		var matched []string
+		for _, ws := range m.workspaces {
+			if fuzzyMatch(query, strings.ToLower(ws)) {
+				matched = append(matched, ws)
 			}
-			m.filteredWS = matched
 		}
-		m.cursor = 0
-		return
+		m.filteredWS = matched
 	}
-
-	if m.view == newPickTemplate {
-		if query == "" {
-			m.filteredTmpl = m.templates
-		} else {
-			var matched []string
-			for _, t := range m.templates {
-				if fuzzyMatch(query, strings.ToLower(t)) {
-					matched = append(matched, t)
-				}
-			}
-			m.filteredTmpl = matched
-		}
-		m.cursor = 0
-		return
-	}
-}
-
-func (m newNoteModel) currentList() []string {
-	if m.view == newPickWorkspace {
-		return m.filteredWS
-	}
-	return m.filteredTmpl
+	m.cursor = 0
 }
 
 func (m newNoteModel) View() string {
@@ -242,38 +190,20 @@ func (m newNoteModel) View() string {
 		b.WriteString(pickerActive.Render("  workspace"))
 		b.WriteString("\n\n")
 		b.WriteString(m.renderList(m.filteredWS))
-
-	case newPickTemplate:
-		b.WriteString(pickerActive.Render("  template"))
-		b.WriteString("\n\n")
-		b.WriteString(m.renderList(m.filteredTmpl))
+		b.WriteString("\n")
+		b.WriteString(pickerDimmed.Render("  [enter] select  [/] filter  [q] quit"))
 
 	case newEnterTitle:
 		b.WriteString(pickerActive.Render("  title"))
-		b.WriteString("\n\n")
-		if m.textInput.Focused() {
-			b.WriteString("  " + m.textInput.View())
-		} else {
-			b.WriteString("  " + m.textInput.Placeholder)
-		}
 		b.WriteString("\n")
+		b.WriteString(pickerDimmed.Render("  workspace: " + m.workspace))
+		b.WriteString("\n\n")
+		b.WriteString("  " + m.textInput.View())
+		b.WriteString("\n\n")
+		b.WriteString(pickerDimmed.Render("  [enter] create + edit  [esc] back  [q] quit"))
 	}
 
 	b.WriteString("\n")
-
-	hints := []string{}
-	switch m.view {
-	case newPickWorkspace:
-		hints = []string{"[enter] select", "[/] filter", "[q] quit"}
-	case newPickTemplate:
-		hints = []string{"[enter] select", "[/] filter", "[esc] back", "[q] quit"}
-	case newEnterTitle:
-		hints = []string{"[enter] create", "[esc] back", "[q] quit"}
-	}
-
-	b.WriteString(pickerDimmed.Render("  " + strings.Join(hints, "  ")))
-	b.WriteString("\n")
-
 	return b.String()
 }
 
@@ -296,9 +226,15 @@ func (m newNoteModel) renderList(items []string) string {
 	for i := start; i < end; i++ {
 		cursor := "  "
 		item := items[i]
+		current := ""
+		if m.view == newPickWorkspace && items[i] == m.store.CurrentWorkspace() {
+			current = " *"
+		}
 		if i == m.cursor {
 			cursor = pickerActive.Render("▸ ")
-			item = pickerActive.Render(item)
+			item = pickerActive.Render(item + current)
+		} else {
+			item = item + current
 		}
 		b.WriteString(fmt.Sprintf("%s%s\n", cursor, item))
 	}
@@ -311,22 +247,22 @@ func (m newNoteModel) renderList(items []string) string {
 	return b.String()
 }
 
-func RunNewNote(store *core.Store) (title, workspace, tmpl string, err error) {
+func RunNewNote(store *core.Store) (title, workspace string, err error) {
 	p := tea.NewProgram(
 		NewNoteModel(store),
 		tea.WithAltScreen(),
 	)
 	m, err := p.Run()
 	if err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
 
 	nm := m.(newNoteModel)
 	if nm.err != nil {
-		return "", "", "", nm.err
+		return "", "", nm.err
 	}
 	if nm.done {
-		return nm.title, nm.workspace, nm.tmpl, nil
+		return nm.title, nm.workspace, nil
 	}
-	return "", "", "", nil
+	return "", "", nil
 }

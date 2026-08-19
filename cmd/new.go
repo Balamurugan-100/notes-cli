@@ -31,7 +31,7 @@ var newCmd = &cobra.Command{
 		var title, ws, tmpl string
 
 		if len(args) == 0 {
-			title, ws, tmpl, err = tui.RunNewNote(store)
+			title, ws, err = tui.RunNewNote(store)
 			if err != nil {
 				return err
 			}
@@ -75,8 +75,13 @@ var newCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
-			filePath = store.NoteFilePath(note.Slug)
+			filePath = store.AbsPath(note.FilePath)
 			fmt.Printf("created: %s (%s)\n", note.Title, note.FilePath)
+		}
+
+		noEdit, _ := cmd.Flags().GetBool("no-edit")
+		if noEdit {
+			return nil
 		}
 
 		c := exec.Command(editor, filePath)
@@ -91,5 +96,6 @@ func init() {
 	newCmd.Flags().StringP("tags", "t", "", "comma-separated tags")
 	newCmd.Flags().StringP("workspace", "w", "", "workspace (default: current)")
 	newCmd.Flags().StringP("template", "T", "", "template (learning, task, meeting, quick, project, bug)")
+	newCmd.Flags().BoolP("no-edit", "n", false, "create without opening editor")
 	rootCmd.AddCommand(newCmd)
 }

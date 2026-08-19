@@ -220,6 +220,10 @@ func (s *Store) NoteFilePath(slug string) string {
 	return filepath.Join(s.root, ".notes", n.FilePath)
 }
 
+func (s *Store) AbsPath(relPath string) string {
+	return filepath.Join(s.root, ".notes", relPath)
+}
+
 func Slugify(s string) string {
 	s = strings.ToLower(s)
 	s = strings.Map(func(r rune) rune {

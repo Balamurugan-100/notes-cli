@@ -12,22 +12,12 @@ import (
 )
 
 var (
-	pickerBorder = lipgloss.NormalBorder()
-	pickerBox    = lipgloss.NewStyle().
-			Border(pickerBorder).
-			BorderForeground(lipgloss.Color("#7D56F4")).
-			Padding(1, 2)
-
 	pickerActive = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#7D56F4")).
 			Bold(true)
 
 	pickerDimmed = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#626262"))
-
-	pickerMatch = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FAFAFA")).
-			Bold(true)
 )
 
 type pickerKeyMap struct {
@@ -35,7 +25,6 @@ type pickerKeyMap struct {
 	Down   key.Binding
 	Enter  key.Binding
 	Esc    key.Binding
-	Tab    key.Binding
 	Filter key.Binding
 }
 
@@ -44,20 +33,8 @@ var pickerKeys = pickerKeyMap{
 	Down:   key.NewBinding(key.WithKeys("down", "j")),
 	Enter:  key.NewBinding(key.WithKeys("enter", "l")),
 	Esc:    key.NewBinding(key.WithKeys("esc", "q", "ctrl+c")),
-	Tab:    key.NewBinding(key.WithKeys("tab")),
 	Filter: key.NewBinding(key.WithKeys("/")),
 }
-
-type pickerItem struct {
-	title    string
-	slug     string
-	filePath string
-	isNote   bool
-}
-
-func (i pickerItem) Title() string       { return i.title }
-func (i pickerItem) Description() string { return i.slug }
-func (i pickerItem) FilterValue() string { return i.title + " " + i.slug }
 
 type pickerView int
 
@@ -66,23 +43,30 @@ const (
 	pickerNotes
 )
 
-type pickerModel struct {
-	store       *core.Store
-	textInput   textinput.Model
-	view        pickerView
-	workspaces  []string
-	notes       []core.Note
-	filtered    []pickerItem
-	cursor      int
-	selected    string
-	filePath    string
-	editor      string
-	quit        bool
-	done        bool
-	err         error
+type pickerItem struct {
+	title     string
+	slug      string
+	workspace string
+	isNote    bool
 }
 
-func NewPickerModel(store *core.Store, editor string) pickerModel {
+type pickerModel struct {
+	store          *core.Store
+	textInput      textinput.Model
+	view           pickerView
+	workspaces     []string
+	notes          []core.Note
+	filtered       []pickerItem
+	filteredNotes  []core.Note
+	cursor         int
+	selectedWS     string
+	filePath       string
+	quit           bool
+	done           bool
+	err            error
+}
+
+func NewPickerModel(store *core.Store) pickerModel {
 	ti := textinput.New()
 	ti.Placeholder = "filter..."
 	ti.CharLimit = 100
@@ -90,15 +74,15 @@ func NewPickerModel(store *core.Store, editor string) pickerModel {
 	return pickerModel{
 		store:     store,
 		textInput: ti,
-		editor:    editor,
+		selectedWS: store.CurrentWorkspace(),
 	}
 }
 
 func (m pickerModel) Init() tea.Cmd {
-	return m.loadWorkspaces
+	return m.LoadWorkspaces
 }
 
-func (m pickerModel) loadWorkspaces() tea.Msg {
+func (m pickerModel) LoadWorkspaces() tea.Msg {
 	ws, err := m.store.ListWorkspaces()
 	if err != nil {
 		return pickerErrMsg{err}
@@ -106,7 +90,7 @@ func (m pickerModel) loadWorkspaces() tea.Msg {
 	return pickerWorkspacesMsg{ws}
 }
 
-func (m pickerModel) loadNotes(workspace string) tea.Cmd {
+func (m pickerModel) LoadNotes(workspace string) tea.Cmd {
 	return func() tea.Msg {
 		notes, err := m.store.ListNotes(workspace)
 		if err != nil {
@@ -147,6 +131,7 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case pickerNotesMsg:
 		m.notes = msg.notes
+		m.filteredNotes = msg.notes
 		m.filtered = make([]pickerItem, len(msg.notes))
 		for i, n := range msg.notes {
 			tags := ""
@@ -154,10 +139,10 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				tags = " [" + n.Tags + "]"
 			}
 			m.filtered[i] = pickerItem{
-				title:    n.Title + tags,
-				slug:     n.Slug,
-				filePath: n.FilePath,
-				isNote:   true,
+				title:     n.Title + tags,
+				slug:      n.Slug,
+				workspace: n.Workspace,
+				isNote:    true,
 			}
 		}
 		m.cursor = 0
@@ -195,8 +180,8 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case key.Matches(msg, pickerKeys.Esc):
 			if m.view == pickerNotes {
 				m.view = pickerWorkspaces
-				m.loadWorkspaces()
-				return m, nil
+				m.textInput.Reset()
+				return m, m.LoadWorkspaces
 			}
 			m.quit = true
 			return m, tea.Quit
@@ -216,29 +201,23 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor++
 			}
 
-		case key.Matches(msg, pickerKeys.Tab):
-			if m.view == pickerWorkspaces && len(m.filtered) > 0 {
-				ws := m.filtered[m.cursor].slug
-				m.store.UseWorkspace(ws)
+		case key.Matches(msg, pickerKeys.Enter):
+			if m.view == pickerWorkspaces {
+				if len(m.filtered) == 0 {
+					return m, nil
+				}
+				m.selectedWS = m.filtered[m.cursor].slug
 				m.view = pickerNotes
 				m.textInput.Reset()
-				return m, m.loadNotes(ws)
+				return m, m.LoadNotes(m.selectedWS)
 			}
 
-		case key.Matches(msg, pickerKeys.Enter):
+			// notes view
 			if len(m.filtered) == 0 {
 				return m, nil
 			}
 			item := m.filtered[m.cursor]
-
-			if m.view == pickerWorkspaces {
-				m.store.UseWorkspace(item.slug)
-				m.view = pickerNotes
-				m.textInput.Reset()
-				return m, m.loadNotes(item.slug)
-			}
-
-			filePath := m.store.NoteFilePath(item.slug)
+			filePath := m.store.AbsPath(item.workspace + "/" + item.slug + ".md")
 			return m, func() tea.Msg {
 				return pickerSelectedMsg{filePath: filePath}
 			}
@@ -250,41 +229,52 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *pickerModel) applyFilter() {
 	query := strings.ToLower(m.textInput.Value())
-	var source []pickerItem
 
 	if m.view == pickerWorkspaces {
-		source = make([]pickerItem, len(m.workspaces))
-		for i, ws := range m.workspaces {
-			current := ""
-			if ws == m.store.CurrentWorkspace() {
-				current = " *"
+		if query == "" {
+			m.filtered = make([]pickerItem, len(m.workspaces))
+			for i, ws := range m.workspaces {
+				m.filtered[i] = pickerItem{title: ws, slug: ws, isNote: false}
 			}
-			source[i] = pickerItem{title: ws + current, slug: ws, isNote: false}
-		}
-	} else {
-		source = make([]pickerItem, len(m.notes))
-		for i, n := range m.notes {
-			tags := ""
-			if n.Tags != "" {
-				tags = " [" + n.Tags + "]"
+		} else {
+			var matched []pickerItem
+			for _, ws := range m.workspaces {
+				if fuzzyMatch(query, strings.ToLower(ws)) {
+					matched = append(matched, pickerItem{title: ws, slug: ws, isNote: false})
+				}
 			}
-			source[i] = pickerItem{title: n.Title + tags, slug: n.Slug, filePath: n.FilePath, isNote: true}
+			m.filtered = matched
 		}
-	}
-
-	if query == "" {
-		m.filtered = source
 		m.cursor = 0
 		return
 	}
 
-	var matched []pickerItem
-	for _, item := range source {
-		if fuzzyMatch(query, strings.ToLower(item.title)) {
-			matched = append(matched, item)
+	// notes view
+	var source []core.Note
+	if query == "" {
+		source = m.notes
+	} else {
+		for _, n := range m.notes {
+			title := strings.ToLower(n.Title)
+			if fuzzyMatch(query, title) {
+				source = append(source, n)
+			}
 		}
 	}
-	m.filtered = matched
+	m.filteredNotes = source
+	m.filtered = make([]pickerItem, len(source))
+	for i, n := range source {
+		tags := ""
+		if n.Tags != "" {
+			tags = " [" + n.Tags + "]"
+		}
+		m.filtered[i] = pickerItem{
+			title:     n.Title + tags,
+			slug:      n.Slug,
+			workspace: n.Workspace,
+			isNote:    true,
+		}
+	}
 	if m.cursor >= len(m.filtered) {
 		m.cursor = 0
 	}
@@ -307,14 +297,11 @@ func (m pickerModel) View() string {
 
 	var b strings.Builder
 
-	title := "workspaces"
-	hint := "[tab] switch  [enter] select  [q] quit"
 	if m.view == pickerNotes {
-		title = "notes"
-		hint = "[enter] edit  [tab/esc] back  [q] quit"
+		b.WriteString(pickerActive.Render("  notes " + pickerDimmed.Render("("+m.selectedWS+")")))
+	} else {
+		b.WriteString(pickerActive.Render("  workspaces"))
 	}
-
-	b.WriteString(pickerActive.Render("  " + title))
 	b.WriteString("\n\n")
 
 	if m.textInput.Focused() {
@@ -339,15 +326,11 @@ func (m pickerModel) View() string {
 	for i := start; i < end; i++ {
 		item := m.filtered[i]
 		cursor := "  "
-		if i == m.cursor {
-			cursor = pickerActive.Render("▸ ")
-		}
-
 		title := item.title
 		if i == m.cursor {
+			cursor = pickerActive.Render("▸ ")
 			title = pickerActive.Render(item.title)
 		}
-
 		b.WriteString(fmt.Sprintf("%s%s\n", cursor, title))
 	}
 
@@ -357,15 +340,21 @@ func (m pickerModel) View() string {
 	}
 
 	b.WriteString("\n")
-	b.WriteString(pickerDimmed.Render("  "+hint))
+	var hint string
+	if m.view == pickerNotes {
+		hint = "[enter] edit  [esc] back  [/] filter  [q] quit"
+	} else {
+		hint = "[enter] open workspace  [/] filter  [q] quit"
+	}
+	b.WriteString(pickerDimmed.Render("  " + hint))
 	b.WriteString("\n")
 
 	return b.String()
 }
 
-func RunPicker(store *core.Store, editor string) (string, error) {
+func RunPicker(store *core.Store) (string, error) {
 	p := tea.NewProgram(
-		NewPickerModel(store, editor),
+		NewPickerModel(store),
 		tea.WithAltScreen(),
 	)
 	m, err := p.Run()
