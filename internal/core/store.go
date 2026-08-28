@@ -86,8 +86,11 @@ func (s *Store) CreateNote(title, workspace, tags string) (*Note, error) {
 		return nil, fmt.Errorf("creating workspace dir: %w", err)
 	}
 
-	filePath := filepath.Join(notesDir, slug+".md")
 	now := time.Now()
+	datePrefix := now.Format("2006-01-02")
+	slug = datePrefix + "-" + slug
+
+	filePath := filepath.Join(notesDir, slug+".md")
 
 	header := fmt.Sprintf("---\ntitle: %s\nslug: %s\ncreated: %s\nupdated: %s\ntags: [%s]\n---\n\n# %s\n",
 		title, slug, now.Format(time.RFC3339), now.Format(time.RFC3339), tags, title)
@@ -121,6 +124,23 @@ func (s *Store) GetNote(slug string) (*Note, error) {
 }
 
 func (s *Store) ListNotes(workspace string) ([]Note, error) {
+	if workspace == "*" {
+		rows, err := s.db.Query("SELECT id, title, slug, workspace, tags, file_path, created_at, updated_at FROM notes ORDER BY updated_at DESC")
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+
+		var notes []Note
+		for rows.Next() {
+			var n Note
+			if err := rows.Scan(&n.ID, &n.Title, &n.Slug, &n.Workspace, &n.Tags, &n.FilePath, &n.CreatedAt, &n.UpdatedAt); err != nil {
+				return nil, err
+			}
+			notes = append(notes, n)
+		}
+		return notes, rows.Err()
+	}
 	if workspace == "" {
 		workspace = s.CurrentWorkspace()
 	}

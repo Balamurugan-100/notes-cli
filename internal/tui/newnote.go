@@ -80,9 +80,7 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case tea.KeyMsg:
-		// handle filter/title mode input
 		if m.textInput.Focused() {
-			// title mode: Enter submits the note
 			if m.view == newEnterTitle && msg.String() == "enter" {
 				title := strings.TrimSpace(m.textInput.Value())
 				if title == "" {
@@ -98,9 +96,6 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.KeyEsc:
 				m.textInput.Blur()
 				m.textInput.Reset()
-				if m.view == newEnterTitle {
-					m.view = newPickWorkspace
-				}
 				m.applyFilter()
 				return m, nil
 			case tea.KeyEnter:
@@ -227,7 +222,7 @@ func (m newNoteModel) renderList(items []string) string {
 		cursor := "  "
 		item := items[i]
 		current := ""
-		if m.view == newPickWorkspace && items[i] == m.store.CurrentWorkspace() {
+		if items[i] == m.store.CurrentWorkspace() {
 			current = " *"
 		}
 		if i == m.cursor {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/bala/notes/internal/config"
+	"github.com/bala/notes/internal/crypto"
 	"github.com/bala/notes/internal/tui"
 )
 
@@ -40,6 +41,12 @@ var editCmd = &cobra.Command{
 				return err
 			}
 			filePath = store.NoteFilePath(note.Slug)
+		}
+
+		if crypto.HasPassword(getRoot()) && crypto.IsEncrypted(filePath) {
+			if pw, err := crypto.LoadPassword(getRoot()); err == nil {
+				_ = crypto.DecryptFile(filePath, pw)
+			}
 		}
 
 		c := exec.Command(editor, filePath)

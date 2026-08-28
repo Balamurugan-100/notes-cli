@@ -32,12 +32,20 @@ func (g *Git) Status() (string, error) {
 	return g.output("status")
 }
 
+func (g *Git) Fetch() error {
+	return g.run("fetch", "origin")
+}
+
 func (g *Git) Pull() error {
 	branch, err := g.output("branch", "--show-current")
 	if err != nil {
-		return g.run("pull")
+		return g.run("pull", "--rebase", "--autostash")
 	}
-	return g.run("pull", "origin", strings.TrimSpace(branch))
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return g.run("pull", "--rebase", "--autostash")
+	}
+	return g.run("pull", "--rebase", "--autostash", "origin", branch)
 }
 
 func (g *Git) Push() error {
@@ -85,6 +93,34 @@ func (g *Git) Sync() error {
 		return nil
 	}
 
+	// fetch and rebase onto remote to avoid non-fast-forward pushes
+	if err := g.Fetch(); err != nil {
+		return fmt.Errorf("git fetch: %w", err)
+	}
+
+	branch, err := g.output("branch", "--show-current")
+	if err != nil || strings.TrimSpace(branch) == "" {
+		branch = "master"
+	} else {
+		branch = strings.TrimSpace(branch)
+	}
+
+	// if remote branch doesn't exist yet, just push
+	if _, err := g.output("rev-parse", "--verify", "origin/"+branch); err != nil {
+		if err := g.Push(); err != nil {
+			return fmt.Errorf("git push: %w", err)
+		}
+		fmt.Println("pushed")
+		return nil
+	}
+
+	// rebase will be a no-op if already up-to-date
+	fmt.Printf("rebasing onto origin/%s...\n", branch)
+	if err := g.run("rebase", "origin/"+branch); err != nil {
+		_ = g.run("rebase", "--abort")
+		return fmt.Errorf("rebase failed: conflicts detected in %s - resolve manually (notes are encrypted personal data, refusing to auto-discard edits): %w", g.notesDir, err)
+	}
+
 	if err := g.Push(); err != nil {
 		return fmt.Errorf("git push: %w", err)
 	}
@@ -101,12 +137,14 @@ func (g *Git) run(args ...string) error {
 	cmd.Dir = g.notesDir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	cmd.Env = append(os.Environ(), "GIT_EDITOR=true", "EDITOR=true", "VISUAL=true")
 	return cmd.Run()
 }
 
 func (g *Git) output(args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = g.notesDir
+	cmd.Env = append(os.Environ(), "GIT_EDITOR=true", "EDITOR=true", "VISUAL=true")
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }

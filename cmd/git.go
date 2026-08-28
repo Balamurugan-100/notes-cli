@@ -57,7 +57,25 @@ var gitStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "show git status",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		g := git.New(getRoot())
+		root := getRoot()
+		g := git.New(root)
+		// status should be encryption-aware: encrypt to compare against
+		// encrypted HEAD, then decrypt to keep local plaintext for show/edit
+		if crypto.HasPassword(root) {
+			password, err := crypto.LoadPassword(root)
+			if err == nil {
+				notesDir := filepath.Join(root, ".notes")
+				// encrypt (no-op if already encrypted), get status, then decrypt
+				_ = crypto.EncryptDir(notesDir, password)
+				out, err := g.Status()
+				_ = crypto.DecryptDir(notesDir, password)
+				if err != nil {
+					return err
+				}
+				fmt.Println(out)
+				return nil
+			}
+		}
 		out, err := g.Status()
 		if err != nil {
 			return err
@@ -74,15 +92,39 @@ var gitPullCmd = &cobra.Command{
 		root := getRoot()
 		g := git.New(root)
 
-		out, err := g.Status()
-		if err != nil {
-			return err
+		// encryption-aware dirty check: encrypt to compare against encrypted HEAD
+		dirty := false
+		if crypto.HasPassword(root) {
+			if password, err := crypto.LoadPassword(root); err == nil {
+				notesDir := filepath.Join(root, ".notes")
+				_ = crypto.EncryptDir(notesDir, password)
+				out, _ := g.Status()
+				_ = crypto.DecryptDir(notesDir, password)
+				dirty = len(strings.TrimSpace(out)) > 0 && !strings.Contains(out, "nothing to commit")
+			} else {
+				out, _ := g.Status()
+				dirty = len(strings.TrimSpace(out)) > 0 && !strings.Contains(out, "nothing to commit")
+			}
+		} else {
+			out, _ := g.Status()
+			dirty = len(strings.TrimSpace(out)) > 0 && !strings.Contains(out, "nothing to commit")
 		}
-		dirty := len(strings.TrimSpace(out)) > 0 && !strings.Contains(out, "nothing to commit")
 		if dirty {
 			fmt.Println("local changes detected, stashing...")
+			// stash needs encrypted state to match HEAD, so encrypt first
+			if crypto.HasPassword(root) {
+				if password, err := crypto.LoadPassword(root); err == nil {
+					_ = crypto.EncryptDir(filepath.Join(root, ".notes"), password)
+				}
+			}
 			if err := g.Stash(); err != nil {
 				return fmt.Errorf("stash: %w", err)
+			}
+			// restore plaintext for pull's working tree (pull will rebase encrypted)
+			if crypto.HasPassword(root) {
+				if password, err := crypto.LoadPassword(root); err == nil {
+					_ = crypto.DecryptDir(filepath.Join(root, ".notes"), password)
+				}
 			}
 		}
 
@@ -140,6 +182,16 @@ var syncCmd = &cobra.Command{
 		}
 		if err := g.Sync(); err != nil {
 			return err
+		}
+		if crypto.HasPassword(root) {
+			password, err := crypto.LoadPassword(root)
+			if err == nil {
+				notesDir := filepath.Join(root, ".notes")
+				fmt.Println("decrypting...")
+				if err := crypto.DecryptDir(notesDir, password); err != nil {
+					return fmt.Errorf("decrypt: %w", err)
+				}
+			}
 		}
 		fmt.Println("synced")
 		return nil

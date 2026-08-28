@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 )
@@ -35,12 +33,19 @@ func EncryptFile(path string, password string) error {
 	if err != nil {
 		return fmt.Errorf("creating GCM: %w", err)
 	}
+	// deterministic nonce derived from plaintext hash so same plaintext
+	// produces same ciphertext. This avoids spurious git conflicts where
+	// re-encrypting unchanged files with a random nonce would otherwise
+	// make every file appear modified on every sync.
+	h := sha256.Sum256(plaintext)
 	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return fmt.Errorf("generating nonce: %w", err)
-	}
-	ciphertext := gcm.Seal(magic, nonce, plaintext, nil)
-	return os.WriteFile(path, ciphertext, 0644)
+	copy(nonce, h[:gcm.NonceSize()])
+	ciphertext := gcm.Seal(nil, nonce, plaintext, nil)
+	out := make([]byte, 0, len(magic)+len(nonce)+len(ciphertext))
+	out = append(out, magic...)
+	out = append(out, nonce...)
+	out = append(out, ciphertext...)
+	return os.WriteFile(path, out, 0644)
 }
 
 func IsEncrypted(path string) bool {
