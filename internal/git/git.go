@@ -24,12 +24,20 @@ func (g *Git) AddRemote(name, url string) error {
 	return g.run("remote", "add", name, url)
 }
 
+func (g *Git) SetRemoteURL(name, url string) error {
+	return g.run("remote", "set-url", name, url)
+}
+
 func (g *Git) Status() (string, error) {
 	return g.output("status")
 }
 
 func (g *Git) Pull() error {
-	return g.run("pull")
+	branch, err := g.output("branch", "--show-current")
+	if err != nil {
+		return g.run("pull")
+	}
+	return g.run("pull", "origin", strings.TrimSpace(branch))
 }
 
 func (g *Git) Push() error {
@@ -38,6 +46,14 @@ func (g *Git) Push() error {
 		return g.run("push")
 	}
 	return g.run("push", "--set-upstream", "origin", strings.TrimSpace(branch))
+}
+
+func (g *Git) Stash() error {
+	return g.run("stash")
+}
+
+func (g *Git) StashPop() error {
+	return g.run("stash", "pop")
 }
 
 func (g *Git) AddAll() error {

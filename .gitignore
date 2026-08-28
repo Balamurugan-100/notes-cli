@@ -11,3 +11,9 @@ notes
 
 # OS
 .DS_Store
+
+# Database
+notes.db
+
+# Encryption secrets
+.secrets/

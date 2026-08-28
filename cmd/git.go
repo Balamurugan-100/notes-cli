@@ -2,9 +2,12 @@ package cmd
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/bala/notes/internal/crypto"
 	"github.com/bala/notes/internal/git"
+	"github.com/spf13/cobra"
 )
 
 var gitCmd = &cobra.Command{
@@ -68,8 +71,44 @@ var gitPullCmd = &cobra.Command{
 	Use:   "pull",
 	Short: "pull notes from remote",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		g := git.New(getRoot())
-		return g.Pull()
+		root := getRoot()
+		g := git.New(root)
+
+		out, err := g.Status()
+		if err != nil {
+			return err
+		}
+		dirty := len(strings.TrimSpace(out)) > 0 && !strings.Contains(out, "nothing to commit")
+		if dirty {
+			fmt.Println("local changes detected, stashing...")
+			if err := g.Stash(); err != nil {
+				return fmt.Errorf("stash: %w", err)
+			}
+		}
+
+		if err := g.Pull(); err != nil {
+			return err
+		}
+
+		if dirty {
+			fmt.Println("restoring stashed changes...")
+			if err := g.StashPop(); err != nil {
+				fmt.Printf("warning: stash pop failed, run 'git stash pop' manually: %v\n", err)
+			}
+		}
+
+		if crypto.HasPassword(root) {
+			password, err := crypto.LoadPassword(root)
+			if err != nil {
+				return err
+			}
+			notesDir := filepath.Join(root, ".notes")
+			fmt.Println("decrypting...")
+			if err := crypto.DecryptDir(notesDir, password); err != nil {
+				return fmt.Errorf("decrypt: %w", err)
+			}
+		}
+		return nil
 	},
 }
 
@@ -86,7 +125,19 @@ var syncCmd = &cobra.Command{
 	Use:   "sync",
 	Short: "add all, commit, and push",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		g := git.New(getRoot())
+		root := getRoot()
+		g := git.New(root)
+		if crypto.HasPassword(root) {
+			password, err := crypto.LoadPassword(root)
+			if err != nil {
+				return err
+			}
+			notesDir := filepath.Join(root, ".notes")
+			fmt.Println("encrypting...")
+			if err := crypto.EncryptDir(notesDir, password); err != nil {
+				return fmt.Errorf("encrypt: %w", err)
+			}
+		}
 		if err := g.Sync(); err != nil {
 			return err
 		}
