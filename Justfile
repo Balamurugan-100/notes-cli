@@ -10,7 +10,7 @@ default:
 
 # build the binary into ./notes
 build:
-    go build -ldflags="-s -w" -o {{bin}} .
+  go build -o ~/bin/notes .
 
 # install to ~/bin/notes
 install: build

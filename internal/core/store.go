@@ -77,26 +77,48 @@ func (s *Store) migrate() error {
 }
 
 func (s *Store) CreateNote(title, workspace, tags string) (*Note, error) {
+	note, _, err := s.CreateNoteWithTemplate(title, workspace, tags, "", "")
+	return note, err
+}
+
+func (s *Store) CreateNoteWithTemplate(title, workspace, tags, templateContent, templateName string) (*Note, bool, error) {
+	if IsPeriodicTemplate(templateName) {
+		title = PeriodicTitle(templateName)
+	}
+
 	slug := Slugify(title)
 	if workspace == "" {
 		workspace = s.CurrentWorkspace()
 	}
 	notesDir := filepath.Join(s.root, ".notes", workspace)
 	if err := os.MkdirAll(notesDir, 0755); err != nil {
-		return nil, fmt.Errorf("creating workspace dir: %w", err)
+		return nil, false, fmt.Errorf("creating workspace dir: %w", err)
 	}
 
 	now := time.Now()
 	datePrefix := now.Format("2006-01-02")
 	slug = datePrefix + "-" + slug
 
+	if s.NoteExists(slug, workspace) {
+		existing, err := s.GetNote(slug)
+		if err != nil {
+			return nil, false, err
+		}
+		return existing, true, nil
+	}
+
 	filePath := filepath.Join(notesDir, slug+".md")
 
-	header := fmt.Sprintf("---\ntitle: %s\nslug: %s\ncreated: %s\nupdated: %s\ntags: [%s]\n---\n\n# %s\n",
-		title, slug, now.Format(time.RFC3339), now.Format(time.RFC3339), tags, title)
+	var content string
+	if templateContent != "" {
+		content = RenderTemplate(templateContent, title, slug, tags)
+	} else {
+		content = fmt.Sprintf("---\ntitle: %s\nslug: %s\ncreated: %s\nupdated: %s\ntags: [%s]\n---\n\n# %s\n",
+			title, slug, now.Format(time.RFC3339), now.Format(time.RFC3339), tags, title)
+	}
 
-	if err := os.WriteFile(filePath, []byte(header), 0644); err != nil {
-		return nil, fmt.Errorf("writing note file: %w", err)
+	if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+		return nil, false, fmt.Errorf("writing note file: %w", err)
 	}
 
 	relPath := filepath.Join(workspace, slug+".md")
@@ -105,11 +127,11 @@ func (s *Store) CreateNote(title, workspace, tags string) (*Note, error) {
 		title, slug, workspace, tags, relPath, now, now,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("inserting note: %w", err)
+		return nil, false, fmt.Errorf("inserting note: %w", err)
 	}
 
 	id, _ := res.LastInsertId()
-	return &Note{ID: id, Title: title, Slug: slug, Workspace: workspace, Tags: tags, FilePath: relPath, CreatedAt: now, UpdatedAt: now}, nil
+	return &Note{ID: id, Title: title, Slug: slug, Workspace: workspace, Tags: tags, FilePath: relPath, CreatedAt: now, UpdatedAt: now}, false, nil
 }
 
 func (s *Store) GetNote(slug string) (*Note, error) {
@@ -121,6 +143,15 @@ func (s *Store) GetNote(slug string) (*Note, error) {
 		return nil, fmt.Errorf("note not found: %s", slug)
 	}
 	return n, err
+}
+
+func (s *Store) NoteExists(slug, workspace string) bool {
+	if workspace == "" {
+		workspace = s.CurrentWorkspace()
+	}
+	var id int64
+	err := s.db.QueryRow("SELECT id FROM notes WHERE slug = ? AND workspace = ?", slug, workspace).Scan(&id)
+	return err == nil
 }
 
 func (s *Store) ListNotes(workspace string) ([]Note, error) {
@@ -242,6 +273,10 @@ func (s *Store) NoteFilePath(slug string) string {
 
 func (s *Store) AbsPath(relPath string) string {
 	return filepath.Join(s.root, ".notes", relPath)
+}
+
+func (s *Store) Root() string {
+	return s.root
 }
 
 func Slugify(s string) string {

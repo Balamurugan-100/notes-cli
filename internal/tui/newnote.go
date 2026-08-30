@@ -15,6 +15,7 @@ type newNoteView int
 const (
 	newPickWorkspace newNoteView = iota
 	newEnterTitle
+	newPickTemplate
 )
 
 type newNoteModel struct {
@@ -26,6 +27,8 @@ type newNoteModel struct {
 	cursor     int
 	title      string
 	workspace  string
+	template   string
+	templates  []core.Template
 	done       bool
 	quit       bool
 	err        error
@@ -43,7 +46,7 @@ func NewNoteModel(store *core.Store) newNoteModel {
 }
 
 func (m newNoteModel) Init() tea.Cmd {
-	return m.loadWorkspaces
+	return tea.Batch(m.loadWorkspaces, m.loadTemplates)
 }
 
 func (m newNoteModel) loadWorkspaces() tea.Msg {
@@ -54,11 +57,21 @@ func (m newNoteModel) loadWorkspaces() tea.Msg {
 	return newNoteWorkspacesMsg{ws}
 }
 
+func (m newNoteModel) loadTemplates() tea.Msg {
+	templates, err := core.ListTemplates(m.store.Root())
+	if err != nil {
+		return newNoteErrMsg{err}
+	}
+	return newNoteTemplatesMsg{templates}
+}
+
 type newNoteWorkspacesMsg struct{ workspaces []string }
+type newNoteTemplatesMsg struct{ templates []core.Template }
 type newNoteErrMsg struct{ err error }
 type newNoteDoneMsg struct {
 	title     string
 	workspace string
+	template  string
 }
 
 func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -69,6 +82,10 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cursor = 0
 		return m, nil
 
+	case newNoteTemplatesMsg:
+		m.templates = msg.templates
+		return m, nil
+
 	case newNoteErrMsg:
 		m.err = msg.err
 		return m, tea.Quit
@@ -76,6 +93,7 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case newNoteDoneMsg:
 		m.title = msg.title
 		m.workspace = msg.workspace
+		m.template = msg.template
 		m.done = true
 		return m, tea.Quit
 
@@ -88,7 +106,7 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.textInput.Blur()
 				return m, func() tea.Msg {
-					return newNoteDoneMsg{title: title, workspace: m.workspace}
+					return newNoteDoneMsg{title: title, workspace: m.workspace, template: m.template}
 				}
 			}
 
@@ -112,27 +130,40 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case key.Matches(msg, pickerKeys.Esc):
 			if m.view == newEnterTitle {
+				m.view = newPickTemplate
+				m.cursor = 0
+				m.textInput.Reset()
+				return m, nil
+			}
+			if m.view == newPickTemplate {
 				m.view = newPickWorkspace
 				m.filteredWS = m.workspaces
 				m.cursor = 0
-				m.textInput.Reset()
 				return m, nil
 			}
 			m.quit = true
 			return m, tea.Quit
 
 		case key.Matches(msg, pickerKeys.Filter):
-			m.textInput.Focus()
-			m.textInput.Reset()
-			return m, textinput.Blink
+			if m.view == newPickWorkspace {
+				m.textInput.Focus()
+				m.textInput.Reset()
+				return m, textinput.Blink
+			}
 
 		case key.Matches(msg, pickerKeys.Up):
-			if m.cursor > 0 {
+			if m.view == newPickWorkspace && m.cursor > 0 {
+				m.cursor--
+			}
+			if m.view == newPickTemplate && m.cursor > 0 {
 				m.cursor--
 			}
 
 		case key.Matches(msg, pickerKeys.Down):
-			if m.cursor < len(m.filteredWS)-1 {
+			if m.view == newPickWorkspace && m.cursor < len(m.filteredWS)-1 {
+				m.cursor++
+			}
+			if m.view == newPickTemplate && m.cursor < len(m.templates) {
 				m.cursor++
 			}
 
@@ -142,6 +173,20 @@ func (m newNoteModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.workspace = m.filteredWS[m.cursor]
+				m.view = newPickTemplate
+				m.cursor = 0
+				return m, nil
+			}
+			if m.view == newPickTemplate {
+				if m.cursor < len(m.templates) {
+					m.template = m.templates[m.cursor].Name
+				}
+				if core.IsPeriodicTemplate(m.template) {
+					title := core.PeriodicTitle(m.template)
+					return m, func() tea.Msg {
+						return newNoteDoneMsg{title: title, workspace: m.workspace, template: m.template}
+					}
+				}
 				m.view = newEnterTitle
 				m.textInput.Reset()
 				m.textInput.Placeholder = "note title..."
@@ -192,10 +237,23 @@ func (m newNoteModel) View() string {
 		b.WriteString(pickerActive.Render("  title"))
 		b.WriteString("\n")
 		b.WriteString(pickerDimmed.Render("  workspace: " + m.workspace))
+		if m.template != "" {
+			b.WriteString("\n")
+			b.WriteString(pickerDimmed.Render("  template: " + m.template))
+		}
 		b.WriteString("\n\n")
 		b.WriteString("  " + m.textInput.View())
 		b.WriteString("\n\n")
-		b.WriteString(pickerDimmed.Render("  [enter] create + edit  [esc] back  [q] quit"))
+		b.WriteString(pickerDimmed.Render("  [enter] create  [esc] back  [q] quit"))
+
+	case newPickTemplate:
+		b.WriteString(pickerActive.Render("  template"))
+		b.WriteString("\n")
+		b.WriteString(pickerDimmed.Render("  workspace: " + m.workspace))
+		b.WriteString("\n\n")
+		b.WriteString(m.renderTemplateList())
+		b.WriteString("\n")
+		b.WriteString(pickerDimmed.Render("  [enter] select  [esc] back  [q] quit"))
 	}
 
 	b.WriteString("\n")
@@ -242,22 +300,48 @@ func (m newNoteModel) renderList(items []string) string {
 	return b.String()
 }
 
-func RunNewNote(store *core.Store) (title, workspace string, err error) {
+func (m newNoteModel) renderTemplateList() string {
+	var b strings.Builder
+
+	if len(m.templates) == 0 {
+		b.WriteString(pickerDimmed.Render("  no templates. run `notes template init`"))
+		b.WriteString("\n")
+		return b.String()
+	}
+
+	for i, t := range m.templates {
+		cursor := "  "
+		item := t.Name
+		if i == m.cursor {
+			cursor = pickerActive.Render("▸ ")
+			item = pickerActive.Render(item)
+		}
+		b.WriteString(fmt.Sprintf("%s%s\n", cursor, item))
+	}
+
+	b.WriteString("\n")
+	b.WriteString(pickerDimmed.Render("  (none) skip template"))
+	b.WriteString("\n")
+
+	return b.String()
+}
+
+func RunNewNote(store *core.Store) (title, workspace, template string, err error) {
 	p := tea.NewProgram(
 		NewNoteModel(store),
 		tea.WithAltScreen(),
 	)
 	m, err := p.Run()
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
 	nm := m.(newNoteModel)
 	if nm.err != nil {
-		return "", "", nm.err
+		return "", "", "", nm.err
 	}
 	if nm.done {
-		return nm.title, nm.workspace, nil
+		return nm.title, nm.workspace, nm.template, nil
 	}
-	return "", "", nil
+	return "", "", "", nil
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/bala/notes/internal/config"
+	"github.com/bala/notes/internal/core"
 	"github.com/bala/notes/internal/tui"
 )
 
@@ -21,10 +22,10 @@ var newCmd = &cobra.Command{
 		}
 		defer store.Close()
 
-		var title, ws string
+		var title, ws, templateName string
 
 		if len(args) == 0 {
-			title, ws, err = tui.RunNewNote(store)
+			title, ws, templateName, err = tui.RunNewNote(store)
 			if err != nil {
 				return err
 			}
@@ -34,6 +35,7 @@ var newCmd = &cobra.Command{
 		} else {
 			title = args[0]
 			ws, _ = cmd.Flags().GetString("workspace")
+			templateName, _ = cmd.Flags().GetString("template")
 		}
 
 		tags, _ := cmd.Flags().GetString("tags")
@@ -42,12 +44,25 @@ var newCmd = &cobra.Command{
 			ws = store.CurrentWorkspace()
 		}
 
-		note, err := store.CreateNote(title, ws, tags)
+		var templateContent string
+		if templateName != "" {
+			templateContent, err = core.GetTemplate(getRoot(), templateName)
+			if err != nil {
+				return err
+			}
+		}
+
+		note, existed, err := store.CreateNoteWithTemplate(title, ws, tags, templateContent, templateName)
 		if err != nil {
 			return err
 		}
 		filePath := store.AbsPath(note.FilePath)
-		fmt.Printf("created: %s (%s)\n", note.Title, note.FilePath)
+
+		if existed {
+			fmt.Printf("opened: %s (%s)\n", note.Title, note.FilePath)
+		} else {
+			fmt.Printf("created: %s (%s)\n", note.Title, note.FilePath)
+		}
 
 		noEdit, _ := cmd.Flags().GetBool("no-edit")
 		if noEdit {
@@ -69,6 +84,7 @@ var newCmd = &cobra.Command{
 func init() {
 	newCmd.Flags().StringP("tags", "t", "", "comma-separated tags")
 	newCmd.Flags().StringP("workspace", "w", "", "workspace (default: current)")
+	newCmd.Flags().StringP("template", "T", "", "template to use")
 	newCmd.Flags().BoolP("no-edit", "n", false, "create without opening editor")
 	rootCmd.AddCommand(newCmd)
 }
